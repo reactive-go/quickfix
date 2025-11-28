@@ -28,6 +28,15 @@ type Validator interface {
 	Validate(*Message) MessageRejectError
 }
 
+type Validator2 interface {
+	ValidateAll(*Message, []MessageRejectError) ([]MessageRejectError, bool)
+}
+
+type ValidatorSet interface {
+	Validator
+	Validator2
+}
+
 // ValidatorSettings describe validation behavior.
 type ValidatorSettings struct {
 	CheckFieldsOutOfOrder     bool
@@ -57,7 +66,8 @@ type fixtValidator struct {
 }
 
 // NewValidator creates a FIX message validator from the given data dictionaries.
-func NewValidator(settings ValidatorSettings, appDataDictionary, transportDataDictionary *datadictionary.DataDictionary) Validator {
+func NewValidator(settings ValidatorSettings, appDataDictionary,
+	transportDataDictionary *datadictionary.DataDictionary) ValidatorSet {
 	if transportDataDictionary != nil {
 		return &fixtValidator{
 			transportDataDictionary: transportDataDictionary,
@@ -73,88 +83,131 @@ func NewValidator(settings ValidatorSettings, appDataDictionary, transportDataDi
 
 // Validate tests the message against the provided data dictionary.
 func (v *fixValidator) Validate(msg *Message) MessageRejectError {
+	rejects, _ := v.ValidateAll(msg, nil)
+	if len(rejects) == 0 {
+		return nil
+	}
+	return rejects[0]
+}
+
+// ValidateAll tests the message against the provided data dictionary.
+func (v *fixValidator) ValidateAll(msg *Message, rejects []MessageRejectError) (
+	[]MessageRejectError, bool) {
 	if !msg.Header.Has(tagMsgType) {
-		return RequiredTagMissing(tagMsgType)
+		return append(rejects, RequiredTagMissing(tagMsgType)), true
 	}
 	msgType, err := msg.Header.GetString(tagMsgType)
 	if err != nil {
-		return err
+		return append(rejects, err), true
 	}
 
-	return validateFIX(v.dataDictionary, v.settings, msgType, msg)
+	result := validatorResult{
+		rejects: rejects,
+		done:    false,
+	}
+	validateFIX(v.dataDictionary, v.settings, msgType, msg, &result)
+	return result.rejects, result.done
 }
 
 // Validate tests the message against the provided transport and app data dictionaries.
 // If the message is an admin message, it will be validated against the transport data dictionary.
 func (v *fixtValidator) Validate(msg *Message) MessageRejectError {
+	rejects, _ := v.ValidateAll(msg, nil)
+	if len(rejects) == 0 {
+		return nil
+	}
+	return rejects[0]
+}
+
+// ValidateAll tests the message against the provided transport and app data dictionaries.
+// If the message is an admin message, it will be validated against the transport data dictionary.
+func (v *fixtValidator) ValidateAll(msg *Message, rejects []MessageRejectError) (
+	[]MessageRejectError, bool) {
 	if !msg.Header.Has(tagMsgType) {
-		return RequiredTagMissing(tagMsgType)
+		return append(rejects, RequiredTagMissing(tagMsgType)), true
 	}
 	msgType, err := msg.Header.GetString(tagMsgType)
 	if err != nil {
-		return err
+		return append(rejects, err), true
 	}
 
+	result := validatorResult{
+		rejects: rejects,
+		done:    false,
+	}
 	if isAdminMessageType([]byte(msgType)) {
-		return validateFIX(v.transportDataDictionary, v.settings, msgType, msg)
+		validateFIX(v.transportDataDictionary, v.settings, msgType, msg, &result)
+	} else {
+		validateFIXT(v.transportDataDictionary, v.appDataDictionary, v.settings, msgType, msg,
+			&result)
 	}
-	return validateFIXT(v.transportDataDictionary, v.appDataDictionary, v.settings, msgType, msg)
+	return result.rejects, result.done
 }
 
-func validateFIX(d *datadictionary.DataDictionary, settings ValidatorSettings, msgType string, msg *Message) MessageRejectError {
+func validateFIX(d *datadictionary.DataDictionary, settings ValidatorSettings, msgType string,
+	msg *Message, result *validatorResult) {
 	if err := validateMsgType(d, msgType, msg); err != nil {
-		return err
+		result.appendReject(err)
+		result.done = true
+		return
 	}
 
-	if err := validateRequired(d, d, msgType, msg); err != nil {
-		return err
+	validateRequired(d, d, msgType, msg, result)
+	if result.done {
+		return
 	}
 
 	if settings.CheckFieldsOutOfOrder {
-		if err := validateOrder(msg); err != nil {
-			return err
+		validateOrder(msg, result)
+		if result.done {
+			return
 		}
 	}
 
 	if settings.RejectInvalidMessage {
-		if err := validateFields(d, d, settings, msgType, msg); err != nil {
-			return err
+		validateFields(d, d, settings, msgType, msg, result)
+		if result.done {
+			return
 		}
 
-		if err := validateWalk(d, d, settings, msgType, msg); err != nil {
-			return err
+		validateWalk(d, d, settings, msgType, msg, result)
+		if result.done {
+			return
 		}
 	}
-
-	return nil
 }
 
-func validateFIXT(transportDD, appDD *datadictionary.DataDictionary, settings ValidatorSettings, msgType string, msg *Message) MessageRejectError {
+func validateFIXT(transportDD, appDD *datadictionary.DataDictionary, settings ValidatorSettings,
+	msgType string, msg *Message, result *validatorResult) {
 	if err := validateMsgType(appDD, msgType, msg); err != nil {
-		return err
+		result.appendReject(err)
+		result.done = true
+		return
 	}
 
-	if err := validateRequired(transportDD, appDD, msgType, msg); err != nil {
-		return err
+	validateRequired(transportDD, appDD, msgType, msg, result)
+	if result.done {
+		return
 	}
 
 	if settings.CheckFieldsOutOfOrder {
-		if err := validateOrder(msg); err != nil {
-			return err
+		validateOrder(msg, result)
+		if result.done {
+			return
 		}
 	}
 
 	if settings.RejectInvalidMessage {
-		if err := validateFields(transportDD, appDD, settings, msgType, msg); err != nil {
-			return err
+		validateFields(transportDD, appDD, settings, msgType, msg, result)
+		if result.done {
+			return
 		}
 
-		if err := validateWalk(transportDD, appDD, settings, msgType, msg); err != nil {
-			return err
+		validateWalk(transportDD, appDD, settings, msgType, msg, result)
+		if result.done {
+			return
 		}
 	}
-
-	return nil
 }
 
 func validateMsgType(d *datadictionary.DataDictionary, msgType string, _ *Message) MessageRejectError {
@@ -164,13 +217,22 @@ func validateMsgType(d *datadictionary.DataDictionary, msgType string, _ *Messag
 	return nil
 }
 
-func validateWalk(transportDD *datadictionary.DataDictionary, appDD *datadictionary.DataDictionary, settings ValidatorSettings, msgType string, msg *Message) MessageRejectError {
+type validatorResult struct {
+	rejects []MessageRejectError
+	done    bool
+}
+
+func (rcv *validatorResult) appendReject(err MessageRejectError) {
+	rcv.rejects = append(rcv.rejects, err)
+}
+
+func validateWalk(transportDD *datadictionary.DataDictionary,
+	appDD *datadictionary.DataDictionary, settings ValidatorSettings, msgType string, msg *Message, result *validatorResult) {
 	remainingFields := msg.fields
 	iteratedTags := make(datadictionary.TagSet)
 
 	var messageDef *datadictionary.MessageDef
 	var fieldDef *datadictionary.FieldDef
-	var err MessageRejectError
 	var ok bool
 
 	for len(remainingFields) > 0 {
@@ -187,48 +249,48 @@ func validateWalk(transportDD *datadictionary.DataDictionary, appDD *datadiction
 		}
 
 		if _, duplicate := iteratedTags[int(tag)]; duplicate {
-			return tagAppearsMoreThanOnce(tag)
+			result.appendReject(tagAppearsMoreThanOnce(tag))
 		}
 		iteratedTags.Add(int(tag))
 
 		if fieldDef, ok = messageDef.Fields[int(tag)]; !ok {
 			if !checkFieldNotDefined(settings, tag) {
-				return TagNotDefinedForThisMessageType(tag)
+				result.appendReject(TagNotDefinedForThisMessageType(tag))
 			}
 			remainingFields = remainingFields[1:]
 			continue
 		}
 
-		if remainingFields, err = validateVisitField(fieldDef, remainingFields); err != nil {
-			return err
+		remainingFields = validateVisitField(fieldDef, remainingFields, result)
+		if result.done {
+			return
 		}
 	}
 
+	// FIXME: when would this condition ever be true?
 	if len(remainingFields) != 0 {
-		return TagNotDefinedForThisMessageType(remainingFields[0].tag)
+		result.appendReject(TagNotDefinedForThisMessageType(remainingFields[0].tag))
 	}
-
-	return nil
 }
 
-func validateVisitField(fieldDef *datadictionary.FieldDef, fields []TagValue) ([]TagValue, MessageRejectError) {
+func validateVisitField(fieldDef *datadictionary.FieldDef, fields []TagValue,
+	result *validatorResult) []TagValue {
 	if fieldDef.IsGroup() {
-		var err MessageRejectError
-		if fields, err = validateVisitGroupField(fieldDef, fields); err != nil {
-			return nil, err
-		}
-		return fields, nil
+		return validateVisitGroupField(fieldDef, fields, result)
 	}
 
-	return fields[1:], nil
+	return fields[1:]
 }
 
-func validateVisitGroupField(fieldDef *datadictionary.FieldDef, fieldStack []TagValue) ([]TagValue, MessageRejectError) {
+func validateVisitGroupField(fieldDef *datadictionary.FieldDef, fieldStack []TagValue,
+	result *validatorResult) []TagValue {
 	numInGroupTag := fieldStack[0].tag
 	var numInGroup FIXInt
 
 	if err := numInGroup.Read(fieldStack[0].value); err != nil {
-		return nil, IncorrectDataFormatForValue(numInGroupTag)
+		result.appendReject(IncorrectDataFormatForValue(numInGroupTag))
+		result.done = true
+		return nil
 	}
 
 	fieldStack = fieldStack[1:]
@@ -250,13 +312,15 @@ func validateVisitGroupField(fieldDef *datadictionary.FieldDef, fieldStack []Tag
 		}
 
 		if int(fieldStack[0].tag) == childDefs[0].Tag() {
-			var err MessageRejectError
-			if fieldStack, err = validateVisitField(childDefs[0], fieldStack); err != nil {
-				return fieldStack, err
+			fieldStack = validateVisitField(childDefs[0], fieldStack, result)
+			if result.done {
+				return fieldStack
 			}
 		} else {
 			if childDefs[0].Required() {
-				return fieldStack, RequiredTagMissing(Tag(childDefs[0].Tag()))
+				result.appendReject(RequiredTagMissing(Tag(childDefs[0].Tag())))
+				result.done = true
+				return fieldStack
 			}
 		}
 
@@ -264,13 +328,15 @@ func validateVisitGroupField(fieldDef *datadictionary.FieldDef, fieldStack []Tag
 	}
 
 	if groupCount != int(numInGroup) {
-		return fieldStack, incorrectNumInGroupCountForRepeatingGroup(numInGroupTag)
+		result.appendReject(incorrectNumInGroupCountForRepeatingGroup(numInGroupTag))
+		result.done = true
+		return fieldStack
 	}
 
-	return fieldStack, nil
+	return fieldStack
 }
 
-func validateOrder(msg *Message) MessageRejectError {
+func validateOrder(msg *Message, result *validatorResult) {
 	inHeader := true
 	inTrailer := false
 	for _, field := range msg.fields {
@@ -280,42 +346,33 @@ func validateOrder(msg *Message) MessageRejectError {
 		case inHeader && !t.IsHeader():
 			inHeader = false
 		case !inHeader && t.IsHeader():
-			return tagSpecifiedOutOfRequiredOrder(t)
+			result.appendReject(tagSpecifiedOutOfRequiredOrder(t))
 		case t.IsTrailer():
 			inTrailer = true
 		case inTrailer && !t.IsTrailer():
-			return tagSpecifiedOutOfRequiredOrder(t)
+			result.appendReject(tagSpecifiedOutOfRequiredOrder(t))
 		}
 	}
-
-	return nil
 }
 
-func validateRequired(transportDD *datadictionary.DataDictionary, appDD *datadictionary.DataDictionary, msgType string, message *Message) MessageRejectError {
-	if err := validateRequiredFieldMap(message, transportDD.Header.RequiredTags, message.Header.FieldMap); err != nil {
-		return err
-	}
-
-	if err := validateRequiredFieldMap(message, appDD.Messages[msgType].RequiredTags, message.Body.FieldMap); err != nil {
-		return err
-	}
-
-	if err := validateRequiredFieldMap(message, transportDD.Trailer.RequiredTags, message.Trailer.FieldMap); err != nil {
-		return err
-	}
-
-	return nil
+func validateRequired(transportDD *datadictionary.DataDictionary,
+	appDD *datadictionary.DataDictionary, msgType string, message *Message, result *validatorResult) {
+	validateRequiredFieldMap(message, transportDD.Header.RequiredTags, message.Header.FieldMap,
+		result)
+	validateRequiredFieldMap(message, appDD.Messages[msgType].RequiredTags,
+		message.Body.FieldMap, result)
+	validateRequiredFieldMap(message, transportDD.Trailer.RequiredTags, message.Trailer.FieldMap,
+		result)
 }
 
-func validateRequiredFieldMap(_ *Message, requiredTags map[int]struct{}, fieldMap FieldMap) MessageRejectError {
+func validateRequiredFieldMap(_ *Message, requiredTags map[int]struct{}, fieldMap FieldMap,
+	result *validatorResult) {
 	for required := range requiredTags {
 		requiredTag := Tag(required)
 		if !fieldMap.Has(requiredTag) {
-			return RequiredTagMissing(requiredTag)
+			result.appendReject(RequiredTagMissing(requiredTag))
 		}
 	}
-
-	return nil
 }
 
 func validateFields(transportDD *datadictionary.DataDictionary,
@@ -323,25 +380,24 @@ func validateFields(transportDD *datadictionary.DataDictionary,
 	settings ValidatorSettings,
 	msgType string,
 	message *Message,
-) MessageRejectError {
+	result *validatorResult,
+) {
 	for _, field := range message.fields {
 		switch {
 		case field.tag.IsHeader():
 			if err := validateField(transportDD, settings, transportDD.Header.Tags, field); err != nil {
-				return err
+				result.appendReject(err)
 			}
 		case field.tag.IsTrailer():
 			if err := validateField(transportDD, settings, transportDD.Trailer.Tags, field); err != nil {
-				return err
+				result.appendReject(err)
 			}
 		default:
 			if err := validateField(appDD, settings, appDD.Messages[msgType].Tags, field); err != nil {
-				return err
+				result.appendReject(err)
 			}
 		}
 	}
-
-	return nil
 }
 
 func getFieldType(d *datadictionary.DataDictionary, field int) (*datadictionary.FieldType, bool) {

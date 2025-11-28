@@ -1182,7 +1182,12 @@ func TestValidateVisitField(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		remFields, reject := validateVisitField(test.fieldDef, test.fields)
+		var result validatorResult
+		remFields := validateVisitField(test.fieldDef, test.fields, &result)
+		var reject MessageRejectError
+		if len(result.rejects) > 0 {
+			reject = result.rejects[0]
+		}
 
 		if test.expectReject {
 			if reject == nil {
